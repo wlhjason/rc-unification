@@ -1,7 +1,5 @@
-use ena::unify::{EqUnifyValue, InPlaceUnificationTable, UnifyKey};
-
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Debug, Hash)]
-struct TypeVar(u32);
+struct TypeVar(usize);
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 enum Type {
@@ -16,34 +14,94 @@ enum TypeConstraint {
     Equal(Type, Type)
 }
 
-impl UnifyKey for TypeVar {
-    type Value = Option<Type>;
-
-    fn index(&self) -> u32 {
-        self.0
-    }
-
-    fn from_index(u: u32) -> Self {
-        Self(u)
-    }
-
-    fn tag() -> &'static str {
-        "TypeVar"
-    }
-}
-
-impl EqUnifyValue for Type {}
-
 #[derive(Debug)]
 struct UnificationError(Type, Type);
 
+#[derive(Clone)]
+enum UnionFindEntry {
+    Root { value: Option<Type> },
+    Child { parent: TypeVar },
+}
+
+struct UnificationTable {
+    entries: Vec<UnionFindEntry>,
+}
+
+impl UnificationTable {
+    fn new() -> Self {
+        Self { entries: vec![] }
+    }
+
+    fn new_key(&mut self, value: Option<Type>) -> TypeVar {
+        self.entries.push(UnionFindEntry::Root { value });
+        TypeVar(self.entries.len() - 1)
+    }
+
+    fn get_root_index(&self, i: TypeVar) -> Option<TypeVar> {
+        match self.entries.get(i.0) {
+            Some(UnionFindEntry::Root { .. }) => Some(i),
+            Some(UnionFindEntry::Child { parent }) => self.get_root_index(*parent),
+            None => None,
+        }
+    }
+
+    fn unify_value_value(
+        &self,
+        v1: Option<Type>,
+        v2: Option<Type>,
+    ) -> Result<Option<Type>, UnificationError> {
+        match (v1, v2) {
+            (Some(x), Some(y)) => {
+                if x == y {
+                    Ok(Some(x))
+                } else {
+                    Err(UnificationError(x, y))
+                }
+            }
+            (Some(x), None) | (None, Some(x)) => Ok(Some(x)),
+            (None, None) => Ok(None),
+        }
+    }
+
+    fn unify_var_var(&mut self, i1: TypeVar, i2: TypeVar) -> Result<(), UnificationError> {
+        let root1_index = self.get_root_index(i1).unwrap();
+        let root2_index = self.get_root_index(i2).unwrap();
+
+        let v1 = self.probe_value(root1_index);
+        let v2 = self.probe_value(root2_index);
+        let new_value = self.unify_value_value(v1, v2)?;
+
+        self.entries[root1_index.0] = UnionFindEntry::Root { value: new_value };
+        self.entries[root2_index.0] = UnionFindEntry::Child {
+            parent: root1_index,
+        };
+        Ok(())
+    }
+
+    fn unify_var_value(&mut self, i: TypeVar, value: Option<Type>) -> Result<(), UnificationError> {
+        let root_index = self.get_root_index(i).unwrap();
+        let root_value = self.probe_value(root_index);
+        let new_value = self.unify_value_value(root_value, value)?;
+        self.entries[root_index.0] = UnionFindEntry::Root { value: new_value };
+        Ok(())
+    }
+
+    fn probe_value(&self, i: TypeVar) -> Option<Type> {
+        let root_index = self.get_root_index(i)?;
+        match self.entries.get(root_index.0).unwrap() {
+            UnionFindEntry::Root { value: v } => v.clone(),
+            _ => unreachable!(),
+        }
+    }
+}
+
 struct Unifier {
-    unification_table: InPlaceUnificationTable<TypeVar>
+    unification_table: UnificationTable
 }
 
 impl Unifier {
     fn new() -> Self {
-        Unifier { unification_table: InPlaceUnificationTable::new() }
+        Unifier { unification_table: UnificationTable::new() }
     }
 
     fn new_type_var(&mut self) -> TypeVar {
@@ -79,14 +137,10 @@ impl Unifier {
                 self.unify(*b, *d)?;
             },
             (Type::Var(a), Type::Var(b)) => {
-                self.unification_table.unify_var_var(a, b).map_err(
-                    |(x, y)| UnificationError(x, y)
-                )?
+                self.unification_table.unify_var_var(a, b)?
             }
             (Type::Var(a), v) | (v, Type::Var(a)) => {
-                self.unification_table.unify_var_value(a, Some(v.clone())).map_err(
-                    |(x, y)| UnificationError(x, y)
-                )?
+                self.unification_table.unify_var_value(a, Some(v.clone()))?
             },
             (ty, other) => return Err(UnificationError(ty, other))
         }
