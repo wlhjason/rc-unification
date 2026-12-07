@@ -147,7 +147,7 @@ impl Unifier {
         Ok(())
     }
 
-    fn run(&mut self, constraints: Vec<TypeConstraint>) -> Result<(), UnificationError> {
+    fn run(&mut self, constraints: Vec<TypeConstraint>) -> Result<Vec<Type>, UnificationError> {
         for constraint in constraints {
             match constraint {
                 TypeConstraint::Equal(ty, other) => {
@@ -155,7 +155,12 @@ impl Unifier {
                 }
             }
         }
-        Ok(())
+        let num_vars = self.unification_table.entries.len();
+        let type_substitution = (0..num_vars)
+            .map(|i| Type::Var(TypeVar(i)))
+            .map(|value| self.normalize(value))
+            .collect();
+        Ok(type_substitution)
     }
 }
 
@@ -163,11 +168,17 @@ fn main() {
     println!("Hello, world!");
 }
 
+#[cfg(test)]
 mod tests {
     use crate::{Type, TypeConstraint, Unifier};
 
     #[test]
     fn test_unification() {
+        let mut unifier = Unifier::new();
+        unifier.new_type_var();
+        let result = unifier.run(vec![]);
+        assert!(result.is_ok());
+
         let mut unifier = Unifier::new();
         let result = unifier.run(vec![
             TypeConstraint::Equal(Type::Unit, Type::Unit)
